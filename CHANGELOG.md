@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.3.0
+
+[compare changes](https://github.com/unjs/exsolve/compare/v1.2.0...v1.3.0)
+
+### 🚀 Enhancements
+
+- Add `getPackageScope` sharing the resolve cache ([#89](https://github.com/unjs/exsolve/pull/89))
+
+### 🏡 Chore
+
+- Update release script ([12f2c13](https://github.com/unjs/exsolve/commit/12f2c13))
+- Sync resolve upstream marker, keep DEP0155/DEP0166 as warnings ([#87](https://github.com/unjs/exsolve/pull/87))
+
+### ❤️ Contributors
+
+- Pi0x <x@pi0.io>
+- Pooya Parsa ([@pi0](https://github.com/pi0))
+
 ## v1.2.0
 
 [compare changes](https://github.com/unjs/exsolve/compare/v1.1.3...v1.2.0)
