@@ -4,6 +4,7 @@
 // Notes:
 // - Removed the native dependency.
 // - Reads are cached in a map that `resolveModuleURL` swaps per resolve cache (see `setPackageJSONCache`).
+// - `getPackageScopeConfig` walks up directory paths instead of URLs (see `findPackageScopeConfig`).
 
 import fs from "node:fs";
 import path from "node:path";
@@ -62,7 +63,7 @@ export function read(
     ) {
       const error = new ERR_INVALID_PACKAGE_CONFIG(
         jsonPath,
-        (base ? `"${specifier}" from ` : "") + fileURLToPath(base || specifier),
+        (base ? `"${specifier}" from ` : "") + _toPath(base || specifier),
         `Cannot read package config: ${exception.message}`,
       );
       error.cause = exception;
@@ -88,7 +89,7 @@ export function read(
     } catch (error_: unknown) {
       const error = new ERR_INVALID_PACKAGE_CONFIG(
         jsonPath,
-        (base ? `"${specifier}" from ` : "") + fileURLToPath(base || specifier),
+        (base ? `"${specifier}" from ` : "") + _toPath(base || specifier),
         (error_ as ErrnoException).message,
       );
       error.cause = error_;
@@ -127,40 +128,43 @@ export function read(
   return result;
 }
 
+// `specifier` can also be an absolute path (see `getPackageScope`)
+function _toPath(input: URL | string): string {
+  return typeof input === "string" && !input.startsWith("file:") ? input : fileURLToPath(input);
+}
+
 export function getPackageScopeConfig(resolved: URL | string): PackageConfig {
   // Note: in Node, this is now a native module.
-  let packageJSONUrl = new URL("package.json", resolved);
+  const resolvedPath = fileURLToPath(resolved);
+  return findPackageScopeConfig(
+    resolvedPath.endsWith(path.sep) ? resolvedPath : path.dirname(resolvedPath),
+    resolved,
+  );
+}
 
+/**
+ * Finds the nearest package config from `dir` (an absolute directory path) up, like
+ * `getPackageScopeConfig` but without URL conversions for each directory.
+ */
+export function findPackageScopeConfig(dir: string, specifier: URL | string): PackageConfig {
+  const stop = `node_modules${path.sep}package.json`;
   while (true) {
-    const packageJSONPath = packageJSONUrl.pathname;
-    if (packageJSONPath.endsWith("node_modules/package.json")) {
-      break;
+    const packageJSONPath = path.join(dir, "package.json");
+    if (packageJSONPath.endsWith(stop)) {
+      return { pjsonPath: packageJSONPath, exists: false, type: "none" };
     }
 
-    const packageConfig = read(fileURLToPath(packageJSONUrl), {
-      specifier: resolved,
-    });
+    const packageConfig = read(packageJSONPath, { specifier });
 
     if (packageConfig.exists) {
       return packageConfig;
     }
 
-    const lastPackageJSONUrl = packageJSONUrl;
-    packageJSONUrl = new URL("../package.json", packageJSONUrl);
-
-    // Terminates at root where ../package.json equals ../../package.json
-    // (can't just check "/package.json" for Windows support).
-    if (packageJSONUrl.pathname === lastPackageJSONUrl.pathname) {
-      break;
+    // Terminates at root (`dirname` returns it unchanged)
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      return { pjsonPath: packageJSONPath, exists: false, type: "none" };
     }
+    dir = parent;
   }
-
-  const packageJSONPath = fileURLToPath(packageJSONUrl);
-  // ^^ Note: in Node, this is now a native module.
-
-  return {
-    pjsonPath: packageJSONPath,
-    exists: false,
-    type: "none",
-  };
 }
