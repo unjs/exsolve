@@ -29,7 +29,13 @@ Import:
 
 ```ts
 // ESM import
-import { resolveModuleURL, resolveModulePath, createResolver, clearResolveCache } from "exsolve";
+import {
+  resolveModuleURL,
+  resolveModulePath,
+  createResolver,
+  clearResolveCache,
+  getPackageScope,
+} from "exsolve";
 
 // Or using dynamic import
 const { resolveModulePath } = await import("exsolve");
@@ -63,11 +69,43 @@ const { resolveModuleURL, resolveModulePath } = createResolver({
 });
 ```
 
+## Package Scope
+
+Use `getPackageScope` to find which package owns a file. It returns the file's nearest `package.json` by Node.js rules: the lookup stops at a `node_modules` directory, so a file in `node_modules/dep/` without its own `package.json` has no scope.
+
+It uses the same `package.json` reads and [cache](#resolve-cache) as module resolution, so looking up the scope of a module you just resolved does not read the files again.
+
+**Example:**
+
+```ts
+import { resolveModuleURL, getPackageScope } from "exsolve";
+
+const url = resolveModuleURL("pkg-name", { from: import.meta.url });
+
+// {
+//   pjsonPath: "/app/node_modules/pkg-name/package.json",
+//   exists: true,
+//   name: "pkg-name",
+//   main: "./dist/index.cjs",
+//   type: "module",
+//   exports: { ".": { import: "./dist/index.mjs", require: "./dist/index.cjs" } },
+//   imports: undefined,
+// }
+const scope = getPackageScope(url);
+```
+
+- The input is a `file://` URL or an absolute path. Directories need a trailing slash (`/app/src/`).
+- Only the fields used for module resolution are read: `name`, `main`, `type` (`"none"` when missing or unknown), and the raw `exports` and `imports`. Use [pkg-types](https://github.com/unjs/pkg-types) to read the full `package.json`.
+- When no `package.json` is found, `exists` is `false`, `type` is `"none"` and `pjsonPath` is the path where the lookup stopped.
+- Each call returns a new copy that is safe to change.
+- An invalid `package.json` throws an `ERR_INVALID_PACKAGE_CONFIG` error.
+- The `cache` option works like the [resolve option](#cache). Resolvers made with `createResolver` also have a `getPackageScope` method that uses their cache.
+
 ## Resolve Cache
 
 To speed up resolution, resolved values (and errors) are globally cached with a unique key based on id and options (and the current working directory, when `from` is missing or relative). Each cache hit for an error throws a new copy.
 
-Parsed `package.json` files are cached along with the resolve cache that read them: clearing it (with `clearResolveCache()`, a resolver's `clearResolveCache()` or `cache.clear()`) or passing a new cache object also reads them again, and with `cache: false` they are only reused within a single call.
+Parsed `package.json` files (also used by [`getPackageScope`](#package-scope)) are cached along with the resolve cache that read them: clearing it (with `clearResolveCache()`, a resolver's `clearResolveCache()` or `cache.clear()`) or passing a new cache object also reads them again, and with `cache: false` they are only reused within a single call.
 
 **Example:** Invalidate all (global) cache entries (to support file-system changes).
 

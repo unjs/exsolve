@@ -2,7 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isAbsolute, resolve, sep } from "node:path";
 import { moduleResolve } from "./internal/resolve.ts";
-import { setPackageJSONCache } from "./internal/package-json-reader.ts";
+import { getPackageScopeConfig, setPackageJSONCache } from "./internal/package-json-reader.ts";
 import type { PackageConfig } from "./internal/package-json-reader.ts";
 import { nodeBuiltins } from "./internal/builtins.ts";
 
@@ -72,6 +72,51 @@ export type ResolveOptions = {
 };
 
 export type ResolverOptions = Omit<ResolveOptions, "try">;
+
+/**
+ * Options for {@link getPackageScope}.
+ */
+export type PackageScopeOptions = Pick<ResolveOptions, "cache">;
+
+/**
+ * The package scope of a file: its nearest `package.json`, as Node.js finds it.
+ */
+export type PackageScope = {
+  /**
+   * Path of the `package.json`, or of the one where the lookup stopped if none was found.
+   */
+  pjsonPath: string;
+
+  /**
+   * Whether a `package.json` was found.
+   */
+  exists: boolean;
+
+  /**
+   * The `name` field (when it is a string).
+   */
+  name?: string;
+
+  /**
+   * The `main` field (when it is a string).
+   */
+  main?: string;
+
+  /**
+   * The `type` field, or `"none"` when it is missing or unknown (or no `package.json` was found).
+   */
+  type: "module" | "commonjs" | "none";
+
+  /**
+   * The raw `exports` field.
+   */
+  exports?: unknown;
+
+  /**
+   * The raw `imports` field.
+   */
+  imports?: unknown;
+};
 
 type ResolveRes<Opts extends ResolveOptions> = Opts["try"] extends true
   ? string | undefined
@@ -271,6 +316,8 @@ export function createResolver(defaults?: ResolverOptions) {
       id: string | URL,
       opts: ResolveOptions,
     ): ResolveRes<O> => resolveModulePath(id, { ...defaults, ...opts }),
+    getPackageScope: (url: string | URL, opts?: PackageScopeOptions): PackageScope =>
+      getPackageScope(url, { cache: defaults?.cache, ...opts }),
     clearResolveCache: () => {
       if (defaults?.cache !== false) {
         if (defaults?.cache && typeof defaults?.cache === "object") {
@@ -287,6 +334,49 @@ export function createResolver(defaults?: ResolverOptions) {
 export function clearResolveCache() {
   globalCache.clear();
   packageJSONCaches.delete(globalCache);
+}
+
+/**
+ * Synchronously finds the package scope of a file: its nearest `package.json` by Node.js
+ * rules (the lookup stops at a `node_modules` directory).
+ *
+ * `package.json` reads are shared with module resolution and cached in the same resolve
+ * cache (see the `cache` option).
+ *
+ * @param {string | URL} url - A `file://` URL or absolute path. Directories need a trailing slash.
+ * @param {PackageScopeOptions} [options] - Options. See {@link PackageScopeOptions}.
+ * @returns {PackageScope} A copy of the package scope config.
+ */
+export function getPackageScope(url: string | URL, options?: PackageScopeOptions): PackageScope {
+  const fileURL = _parseScopeInput(url);
+
+  let cacheKey: string | undefined;
+  let cacheObj: Map<string, unknown> | undefined;
+  if (options?.cache !== false) {
+    // Resolve keys start with a digit (see `_cacheKey`), so they can't collide
+    cacheKey = `scope:${fileURL.href}`;
+    cacheObj = options?.cache && typeof options?.cache === "object" ? options.cache : globalCache;
+    const cached = cacheObj.get(cacheKey);
+    if (cached) {
+      return structuredClone(cached as PackageScope);
+    }
+  }
+
+  const previousPackageJSONCache = setPackageJSONCache(_packageJSONCache(cacheObj, cacheKey!));
+  let scope: PackageScope;
+  try {
+    scope = getPackageScopeConfig(fileURL);
+  } finally {
+    setPackageJSONCache(previousPackageJSONCache);
+  }
+
+  // Also keeps the package.json cache this call may have created (see `_packageJSONCache`)
+  if (cacheObj) {
+    cacheObj.set(cacheKey!, scope);
+  }
+
+  // Cached configs are shared with the resolver
+  return structuredClone(scope);
 }
 
 // --- Internal ---
@@ -492,6 +582,25 @@ function _normalizeAbsolutePath(input: string): string {
     return path + sep;
   }
   return path;
+}
+
+function _parseScopeInput(input: string | URL): URL {
+  let url: URL | undefined;
+  if (_isURL(input)) {
+    url = new URL(input.href);
+  } else if (typeof input === "string") {
+    if (input.startsWith("file:")) {
+      url = new URL(input);
+    } else if (isAbsolute(input)) {
+      url = pathToFileURL(_normalizeAbsolutePath(input));
+    }
+  }
+  if (url?.protocol !== "file:") {
+    throw new TypeError(`Expected a \`file://\` URL or an absolute path, got: ${String(input)}`);
+  }
+  url.search = "";
+  url.hash = "";
+  return url;
 }
 
 function _parseInput(
