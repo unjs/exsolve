@@ -162,7 +162,7 @@ function findEntry(dir) {
     typeof exp === "string"
       ? exp
       : (exp?.["."] ?? (exp && !Object.keys(exp)[0]?.startsWith(".") ? exp : undefined));
-  const candidates = [firstString(dot), pkg.module, pkg.main, "index.js"];
+  const candidates = [...strings(dot), pkg.module, pkg.main, "index.js"];
   for (const candidate of candidates) {
     if (typeof candidate !== "string") continue;
     const file = resolve(dir, candidate);
@@ -170,12 +170,9 @@ function findEntry(dir) {
   }
 }
 
-function firstString(value) {
-  if (typeof value === "string") return value;
-  if (value && typeof value === "object") {
-    for (const v of Object.values(value)) {
-      const found = firstString(v);
-      if (found) return found;
-    }
-  }
+// All string targets of an exports value, in order (`types` targets are skipped by extension)
+function strings(value) {
+  if (typeof value === "string") return [value];
+  if (value && typeof value === "object") return Object.values(value).flatMap(strings);
+  return [];
 }
