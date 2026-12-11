@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { moduleResolve } from "../src/internal/resolve.ts";
 
 describe("finalizeResolution trailing slash", () => {
@@ -76,4 +76,51 @@ describe("unreadable package.json", () => {
       }
     },
   );
+});
+
+// Upstream moved DEP0155 and DEP0166 to End-of-Life (nodejs/node#67488, Node.js
+// 27): these throw there. exsolve intentionally keeps the released Node.js
+// behavior (warn and resolve) to avoid a breaking change.
+describe("DEP0155 / DEP0166 (kept as warnings)", () => {
+  const base = new URL("fixture/eol-pkg/index.js", import.meta.url);
+
+  const expectWarnAndResolve = (specifier: string, code: string, expected: RegExp) => {
+    const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    try {
+      expect(moduleResolve(specifier, base).href).toMatch(expected);
+      expect(emitWarning).toHaveBeenCalledWith(expect.any(String), "DeprecationWarning", code);
+    } finally {
+      emitWarning.mockRestore();
+    }
+  };
+
+  it("resolves an exports subpath ending in `/` with a warning (DEP0155)", () => {
+    expectWarnAndResolve("eol-pkg/legacy/x/", "DEP0155", /eol-pkg\/legacy\/x\/index\.js$/);
+  });
+
+  it("resolves exports targets with empty segments with a warning (DEP0166)", () => {
+    expectWarnAndResolve("eol-pkg/double", "DEP0166", /eol-pkg\/index\.js$/);
+    expectWarnAndResolve("eol-pkg/leading", "DEP0166", /eol-pkg\/sub\/a\/b\.js$/);
+  });
+
+  it("resolves an exports pattern match with empty segments with a warning (DEP0166)", () => {
+    expectWarnAndResolve("eol-pkg/sub/a//b", "DEP0166", /eol-pkg\/sub\/a\/b\.js$/);
+  });
+
+  it("resolves imports targets and pattern matches with empty segments with a warning (DEP0166)", () => {
+    expectWarnAndResolve("#double", "DEP0166", /eol-pkg\/index\.js$/);
+    expectWarnAndResolve("#sub/a//b", "DEP0166", /eol-pkg\/sub\/a\/b\.js$/);
+  });
+
+  it("does not warn for valid exports and imports", () => {
+    const emitWarning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    try {
+      expect(moduleResolve("eol-pkg", base).href).toMatch(/eol-pkg\/index\.js$/);
+      expect(moduleResolve("eol-pkg/sub/a/b", base).href).toMatch(/eol-pkg\/sub\/a\/b\.js$/);
+      expect(moduleResolve("#sub/a/b", base).href).toMatch(/eol-pkg\/sub\/a\/b\.js$/);
+      expect(emitWarning).not.toHaveBeenCalled();
+    } finally {
+      emitWarning.mockRestore();
+    }
+  });
 });

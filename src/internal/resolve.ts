@@ -1,6 +1,13 @@
 // Source:  https://github.com/nodejs/node/blob/main/lib/internal/modules/esm/resolve.js
-// Changes: https://github.com/nodejs/node/commits/main/lib/internal/modules/esm/resolve.js?since=2025-02-24
+// Changes: https://github.com/nodejs/node/commits/main/lib/internal/modules/esm/resolve.js?since=2026-12-11
 // TODO: https://github.com/nodejs/node/commit/fb852798dcd3aceeeabbb07bc4b622157b7826e1#diff-b4c24f634e3741e5ad9e8c29864a48f2bd284a9d66d8fed3d077ccee0c44087b
+
+// Note: this intentionally diverges from upstream:
+// - Upstream moved DEP0155 (exports subpaths ending in "/") and DEP0166 (empty
+//   segments in imports/exports targets and pattern matches) to End-of-Life in
+//   nodejs/node#67488 (Node.js 27), so they throw instead of warning. Released
+//   Node.js lines (<= 26) still warn and resolve, and exsolve keeps that behavior
+//   to avoid a breaking change. Port 1727b138f9 in the next major.
 
 import type { Stats } from "node:fs";
 import type { ErrnoException } from "./errors.ts";
