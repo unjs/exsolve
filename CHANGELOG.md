@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.3.1
+
+[compare changes](https://github.com/unjs/exsolve/compare/v1.3.0...v1.3.1)
+
+### 🔥 Performance
+
+- Speed up `getPackageScope` and return frozen shared scopes ([#90](https://github.com/unjs/exsolve/pull/90))
+
+### ❤️ Contributors
+
+- Pi0x <x@pi0.io>
+
 ## v1.3.0
 
 [compare changes](https://github.com/unjs/exsolve/compare/v1.2.0...v1.3.0)
