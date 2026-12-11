@@ -1,0 +1,14 @@
+{
+  "name": "eol-pkg",
+  "imports": {
+    "#double": ".//index.js",
+    "#sub/*": "./sub/*.js"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./double": ".//index.js",
+    "./leading": "./sub//a/b.js",
+    "./sub/*": "./sub/*.js",
+    "./legacy/*": "./legacy/*index.js"
+  }
+}
