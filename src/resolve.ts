@@ -1,6 +1,6 @@
 import { realpathSync, statSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isAbsolute, resolve, sep } from "node:path";
+import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { moduleResolve } from "./internal/resolve.ts";
 import { getPackageScopeConfig, setPackageJSONCache } from "./internal/package-json-reader.ts";
 import type { PackageConfig } from "./internal/package-json-reader.ts";
@@ -80,17 +80,19 @@ export type PackageScopeOptions = Pick<ResolveOptions, "cache">;
 
 /**
  * The package scope of a file: its nearest `package.json`, as Node.js finds it.
+ *
+ * Only the fields used for module resolution are read.
  */
 export type PackageScope = {
   /**
-   * Path of the `package.json`, or of the one where the lookup stopped if none was found.
+   * Absolute path of the package directory (the one with the `package.json`).
    */
-  pjsonPath: string;
+  dir: string;
 
   /**
-   * Whether a `package.json` was found.
+   * Absolute path of the `package.json` file.
    */
-  exists: boolean;
+  packageJSONPath: string;
 
   /**
    * The `name` field (when it is a string).
@@ -103,9 +105,9 @@ export type PackageScope = {
   main?: string;
 
   /**
-   * The `type` field, or `"none"` when it is missing or unknown (or no `package.json` was found).
+   * The `type` field (when it is `"module"` or `"commonjs"`).
    */
-  type: "module" | "commonjs" | "none";
+  type?: "module" | "commonjs";
 
   /**
    * The raw `exports` field.
@@ -316,7 +318,7 @@ export function createResolver(defaults?: ResolverOptions) {
       id: string | URL,
       opts: ResolveOptions,
     ): ResolveRes<O> => resolveModulePath(id, { ...defaults, ...opts }),
-    getPackageScope: (url: string | URL, opts?: PackageScopeOptions): PackageScope =>
+    getPackageScope: (url: string | URL, opts?: PackageScopeOptions): PackageScope | undefined =>
       getPackageScope(url, { cache: defaults?.cache, ...opts }),
     clearResolveCache: () => {
       if (defaults?.cache !== false) {
@@ -345,9 +347,12 @@ export function clearResolveCache() {
  *
  * @param {string | URL} url - A `file://` URL or absolute path. Directories need a trailing slash.
  * @param {PackageScopeOptions} [options] - Options. See {@link PackageScopeOptions}.
- * @returns {PackageScope} A copy of the package scope config.
+ * @returns {PackageScope | undefined} A copy of the package scope, or `undefined` if no `package.json` was found.
  */
-export function getPackageScope(url: string | URL, options?: PackageScopeOptions): PackageScope {
+export function getPackageScope(
+  url: string | URL,
+  options?: PackageScopeOptions,
+): PackageScope | undefined {
   const fileURL = _parseScopeInput(url);
 
   let cacheKey: string | undefined;
@@ -356,27 +361,29 @@ export function getPackageScope(url: string | URL, options?: PackageScopeOptions
     // Resolve keys start with a digit (see `_cacheKey`), so they can't collide
     cacheKey = `scope:${fileURL.href}`;
     cacheObj = options?.cache && typeof options?.cache === "object" ? options.cache : globalCache;
-    const cached = cacheObj.get(cacheKey);
-    if (cached) {
-      return structuredClone(cached as PackageScope);
+    // `null` caches a lookup that found no package.json
+    const cached = cacheObj.get(cacheKey) as PackageScope | null | undefined;
+    if (cached !== undefined) {
+      return cached ? structuredClone(cached) : undefined;
     }
   }
 
   const previousPackageJSONCache = setPackageJSONCache(_packageJSONCache(cacheObj, cacheKey!));
-  let scope: PackageScope;
+  let config: PackageConfig;
   try {
-    scope = getPackageScopeConfig(fileURL);
+    config = getPackageScopeConfig(fileURL);
   } finally {
     setPackageJSONCache(previousPackageJSONCache);
   }
+  const scope = config.exists ? _toPackageScope(config) : null;
 
   // Also keeps the package.json cache this call may have created (see `_packageJSONCache`)
   if (cacheObj) {
     cacheObj.set(cacheKey!, scope);
   }
 
-  // Cached configs are shared with the resolver
-  return structuredClone(scope);
+  // `exports` and `imports` are shared with the resolver's cached configs
+  return scope ? structuredClone(scope) : undefined;
 }
 
 // --- Internal ---
@@ -582,6 +589,24 @@ function _normalizeAbsolutePath(input: string): string {
     return path + sep;
   }
   return path;
+}
+
+function _toPackageScope(config: PackageConfig): PackageScope {
+  // Same path format as `resolveModulePath`
+  const normalize = isWindows ? _normalizeWinPath : (path: string) => path;
+  const scope: PackageScope = {
+    dir: normalize(dirname(config.pjsonPath)),
+    packageJSONPath: normalize(config.pjsonPath),
+  };
+  for (const key of ["name", "main", "exports", "imports"] as const) {
+    if (config[key] !== undefined) {
+      scope[key] = config[key] as any;
+    }
+  }
+  if (config.type !== "none") {
+    scope.type = config.type;
+  }
+  return scope;
 }
 
 function _parseScopeInput(input: string | URL): URL {

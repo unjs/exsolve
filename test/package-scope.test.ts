@@ -28,17 +28,17 @@ function setup() {
 
 describe("getPackageScope", () => {
   it("finds the nearest package.json", () => {
-    const pjsonPath = fileURLToPath(new URL("package.json", fixture));
+    const dir = fileURLToPath(fixture).replace(/\\/g, "/").replace(/\/$/, "");
     const file = new URL("src/foo.js", fixture);
     for (const input of [file, file.href, fileURLToPath(file), new URL("src/", fixture)]) {
-      expect(getPackageScope(input, { cache: false })).toMatchObject({
-        pjsonPath,
-        exists: true,
+      const scope = getPackageScope(input, { cache: false });
+      expect(scope).toMatchObject({
+        dir: expect.stringMatching(new RegExp(`${dir}$`, "i")),
+        packageJSONPath: expect.stringMatching(new RegExp(`${dir}/package\\.json$`, "i")),
         name: "imports-pkg",
-        type: "none",
-        exports: undefined,
         imports: { "#internal": "./internal.js" },
       });
+      expect(Object.keys(scope!).sort()).toEqual(["dir", "imports", "name", "packageJSONPath"]);
     }
   });
 
@@ -68,11 +68,18 @@ describe("getPackageScope", () => {
     pkg.setTarget("a");
     const dep = join(pkg.dir, "node_modules", "dep");
     mkdirSync(dep, { recursive: true });
-    expect(getPackageScope(join(dep, "index.js"), { cache: false })).toEqual({
-      pjsonPath: join(pkg.dir, "node_modules", "package.json"),
-      exists: false,
-      type: "none",
-    });
+    expect(getPackageScope(join(dep, "index.js"), { cache: false })).toBeUndefined();
+
+    const cache = new Map<string, unknown>();
+    expect(getPackageScope(join(dep, "index.js"), { cache })).toBeUndefined();
+    expect(getPackageScope(join(dep, "index.js"), { cache })).toBeUndefined();
+    expect(cache).toHaveLength(1);
+  });
+
+  it("omits unknown `type` values", () => {
+    using pkg = setup();
+    writeFileSync(join(pkg.dir, "package.json"), JSON.stringify({ type: "wasm" }));
+    expect(getPackageScope(pkg.file, { cache: false })).not.toHaveProperty("type");
   });
 
   it("throws on inputs that are not file URLs or absolute paths", () => {
@@ -100,8 +107,8 @@ describe("getPackageScope", () => {
     pkg.setTarget("a");
     const cache = new Map<string, unknown>();
     const scope = getPackageScope(pkg.file, { cache });
-    (scope.imports as Record<string, string>)["#target"] = "./src/b.mjs";
-    scope.name = "b";
+    (scope!.imports as Record<string, string>)["#target"] = "./src/b.mjs";
+    scope!.name = "b";
 
     expect(resolveModuleURL("#target", { from: pkg.from, cache })).toMatch(/a\.mjs$/);
     expect(getPackageScope(pkg.file, { cache })).toMatchObject({
@@ -116,12 +123,12 @@ describe("getPackageScope cache", () => {
     using pkg = setup();
     const cache = new Map<string, unknown>();
     pkg.setTarget("a");
-    expect(getPackageScope(pkg.file, { cache }).name).toBe("a");
+    expect(getPackageScope(pkg.file, { cache })?.name).toBe("a");
 
     pkg.setTarget("b");
-    expect(getPackageScope(pkg.file, { cache }).name).toBe("a");
+    expect(getPackageScope(pkg.file, { cache })?.name).toBe("a");
     // Another file of the same package
-    expect(getPackageScope(join(pkg.dir, "src", "b.mjs"), { cache }).name).toBe("a");
+    expect(getPackageScope(join(pkg.dir, "src", "b.mjs"), { cache })?.name).toBe("a");
   });
 
   it("shares reads with module resolution", () => {
@@ -131,14 +138,14 @@ describe("getPackageScope cache", () => {
     expect(resolveModuleURL("#target", { from: pkg.from, cache })).toMatch(/a\.mjs$/);
 
     pkg.setTarget("b");
-    expect(getPackageScope(pkg.file, { cache }).name).toBe("a");
+    expect(getPackageScope(pkg.file, { cache })?.name).toBe("a");
   });
 
   it("keeps its reads for module resolution", () => {
     using pkg = setup();
     const cache = new Map<string, unknown>();
     pkg.setTarget("a");
-    expect(getPackageScope(pkg.file, { cache }).name).toBe("a");
+    expect(getPackageScope(pkg.file, { cache })?.name).toBe("a");
 
     pkg.setTarget("b");
     expect(resolveModuleURL("#target", { from: pkg.from, cache })).toMatch(/a\.mjs$/);
@@ -147,11 +154,11 @@ describe("getPackageScope cache", () => {
   it("is cleared by `clearResolveCache`", () => {
     using pkg = setup();
     pkg.setTarget("a");
-    expect(getPackageScope(pkg.file).name).toBe("a");
+    expect(getPackageScope(pkg.file)?.name).toBe("a");
 
     pkg.setTarget("b");
     clearResolveCache();
-    expect(getPackageScope(pkg.file).name).toBe("b");
+    expect(getPackageScope(pkg.file)?.name).toBe("b");
   });
 
   it("is cleared by a resolver's `clearResolveCache`", () => {
@@ -159,43 +166,43 @@ describe("getPackageScope cache", () => {
     const cache = new Map<string, unknown>();
     const resolver = createResolver({ cache, from: pkg.from });
     pkg.setTarget("a");
-    expect(resolver.getPackageScope(pkg.file).name).toBe("a");
+    expect(resolver.getPackageScope(pkg.file)?.name).toBe("a");
     expect(cache).toHaveLength(1);
 
     pkg.setTarget("b");
     resolver.clearResolveCache();
-    expect(resolver.getPackageScope(pkg.file).name).toBe("b");
+    expect(resolver.getPackageScope(pkg.file)?.name).toBe("b");
   });
 
   it("is cleared with a directly cleared resolve cache", () => {
     using pkg = setup();
     const cache = new Map<string, unknown>();
     pkg.setTarget("a");
-    expect(getPackageScope(pkg.file, { cache }).name).toBe("a");
+    expect(getPackageScope(pkg.file, { cache })?.name).toBe("a");
 
     pkg.setTarget("b");
     cache.clear();
     // Resolves without package.json first, so `cache` is not empty
     resolveModuleURL(new URL("fixture/hello.mjs", import.meta.url), { cache });
-    expect(getPackageScope(pkg.file, { cache }).name).toBe("b");
+    expect(getPackageScope(pkg.file, { cache })?.name).toBe("b");
   });
 
   it("is not shared between resolve caches", () => {
     using pkg = setup();
     pkg.setTarget("a");
-    expect(getPackageScope(pkg.file, { cache: new Map() }).name).toBe("a");
+    expect(getPackageScope(pkg.file, { cache: new Map() })?.name).toBe("a");
 
     pkg.setTarget("b");
-    expect(getPackageScope(pkg.file, { cache: new Map() }).name).toBe("b");
+    expect(getPackageScope(pkg.file, { cache: new Map() })?.name).toBe("b");
   });
 
   it("is not used with `cache: false`", () => {
     using pkg = setup();
     pkg.setTarget("a");
-    expect(getPackageScope(pkg.file, { cache: false }).name).toBe("a");
+    expect(getPackageScope(pkg.file, { cache: false })?.name).toBe("a");
 
     pkg.setTarget("b");
-    expect(getPackageScope(pkg.file, { cache: false }).name).toBe("b");
+    expect(getPackageScope(pkg.file, { cache: false })?.name).toBe("b");
   });
 
   it("uses the resolver's cache and allows overriding it", () => {
@@ -203,10 +210,10 @@ describe("getPackageScope cache", () => {
     const resolver = createResolver({ cache: false });
     pkg.setTarget("a");
     const cache = new Map<string, unknown>();
-    expect(resolver.getPackageScope(pkg.file, { cache }).name).toBe("a");
+    expect(resolver.getPackageScope(pkg.file, { cache })?.name).toBe("a");
     expect(cache).toHaveLength(1);
 
     pkg.setTarget("b");
-    expect(resolver.getPackageScope(pkg.file).name).toBe("b");
+    expect(resolver.getPackageScope(pkg.file)?.name).toBe("b");
   });
 });

@@ -83,20 +83,20 @@ import { resolveModuleURL, getPackageScope } from "exsolve";
 const url = resolveModuleURL("pkg-name", { from: import.meta.url });
 
 // {
-//   pjsonPath: "/app/node_modules/pkg-name/package.json",
-//   exists: true,
+//   dir: "/app/node_modules/pkg-name",
+//   packageJSONPath: "/app/node_modules/pkg-name/package.json",
 //   name: "pkg-name",
 //   main: "./dist/index.cjs",
 //   type: "module",
 //   exports: { ".": { import: "./dist/index.mjs", require: "./dist/index.cjs" } },
-//   imports: undefined,
 // }
 const scope = getPackageScope(url);
 ```
 
 - The input is a `file://` URL or an absolute path. Directories need a trailing slash (`/app/src/`).
-- Only the fields used for module resolution are read: `name`, `main`, `type` (`"none"` when missing or unknown), and the raw `exports` and `imports`. Use [pkg-types](https://github.com/unjs/pkg-types) to read the full `package.json`.
-- When no `package.json` is found, `exists` is `false`, `type` is `"none"` and `pjsonPath` is the path where the lookup stopped.
+- It returns `undefined` when no `package.json` is found.
+- Only the fields used for module resolution are read: `name` and `main` (when they are strings), `type` (when it is `"module"` or `"commonjs"`), and the raw `exports` and `imports`. Missing fields are left out. Use [pkg-types](https://github.com/unjs/pkg-types) to read the full `package.json`.
+- `dir` and `packageJSONPath` are absolute paths in the same format as `resolveModulePath` returns.
 - Each call returns a new copy that is safe to change.
 - An invalid `package.json` throws an `ERR_INVALID_PACKAGE_CONFIG` error.
 - The `cache` option works like the [resolve option](#cache). Resolvers made with `createResolver` also have a `getPackageScope` method that uses their cache.
