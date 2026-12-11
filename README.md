@@ -97,7 +97,7 @@ const scope = getPackageScope(url);
 - It returns `undefined` when no `package.json` is found.
 - Only the fields used for module resolution are read: `name` and `main` (when they are strings), `type` (when it is `"module"` or `"commonjs"`), and the raw `exports` and `imports`. Missing fields are left out. Use [pkg-types](https://github.com/unjs/pkg-types) to read the full `package.json`.
 - `dir` and `packageJSONPath` are absolute paths in the same format as `resolveModulePath` returns.
-- Each call returns a new copy that is safe to change.
+- The returned object is deeply frozen and shared by every call that finds the same `package.json` (until the [cache](#resolve-cache) is cleared). Copy it (for example with `structuredClone`) before changing it.
 - An invalid `package.json` throws an `ERR_INVALID_PACKAGE_CONFIG` error.
 - The `cache` option works like the [resolve option](#cache). Resolvers made with `createResolver` also have a `getPackageScope` method that uses their cache.
 

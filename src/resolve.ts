@@ -2,7 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, isAbsolute, resolve, sep } from "node:path";
 import { moduleResolve } from "./internal/resolve.ts";
-import { getPackageScopeConfig, setPackageJSONCache } from "./internal/package-json-reader.ts";
+import { findPackageScopeConfig, setPackageJSONCache } from "./internal/package-json-reader.ts";
 import type { PackageConfig } from "./internal/package-json-reader.ts";
 import { nodeBuiltins } from "./internal/builtins.ts";
 
@@ -81,43 +81,44 @@ export type PackageScopeOptions = Pick<ResolveOptions, "cache">;
 /**
  * The package scope of a file: its nearest `package.json`, as Node.js finds it.
  *
- * Only the fields used for module resolution are read.
+ * Only the fields used for module resolution are read. Scope objects are deeply frozen and
+ * shared between calls.
  */
 export type PackageScope = {
   /**
    * Absolute path of the package directory (the one with the `package.json`).
    */
-  dir: string;
+  readonly dir: string;
 
   /**
    * Absolute path of the `package.json` file.
    */
-  packageJSONPath: string;
+  readonly packageJSONPath: string;
 
   /**
    * The `name` field (when it is a string).
    */
-  name?: string;
+  readonly name?: string;
 
   /**
    * The `main` field (when it is a string).
    */
-  main?: string;
+  readonly main?: string;
 
   /**
    * The `type` field (when it is `"module"` or `"commonjs"`).
    */
-  type?: "module" | "commonjs";
+  readonly type?: "module" | "commonjs";
 
   /**
    * The raw `exports` field.
    */
-  exports?: unknown;
+  readonly exports?: unknown;
 
   /**
    * The raw `imports` field.
    */
-  imports?: unknown;
+  readonly imports?: unknown;
 };
 
 type ResolveRes<Opts extends ResolveOptions> = Opts["try"] extends true
@@ -347,31 +348,31 @@ export function clearResolveCache() {
  *
  * @param {string | URL} url - A `file://` URL or absolute path. Directories need a trailing slash.
  * @param {PackageScopeOptions} [options] - Options. See {@link PackageScopeOptions}.
- * @returns {PackageScope | undefined} A copy of the package scope, or `undefined` if no `package.json` was found.
+ * @returns {PackageScope | undefined} The package scope (frozen, shared between calls), or `undefined` if no `package.json` was found.
  */
 export function getPackageScope(
   url: string | URL,
   options?: PackageScopeOptions,
 ): PackageScope | undefined {
-  const fileURL = _parseScopeInput(url);
+  const dir = _scopeDir(url);
 
   let cacheKey: string | undefined;
   let cacheObj: Map<string, unknown> | undefined;
   if (options?.cache !== false) {
     // Resolve keys start with a digit (see `_cacheKey`), so they can't collide
-    cacheKey = `scope:${fileURL.href}`;
+    cacheKey = `scope:${dir}`;
     cacheObj = options?.cache && typeof options?.cache === "object" ? options.cache : globalCache;
     // `null` caches a lookup that found no package.json
     const cached = cacheObj.get(cacheKey) as PackageScope | null | undefined;
     if (cached !== undefined) {
-      return cached ? structuredClone(cached) : undefined;
+      return cached || undefined;
     }
   }
 
   const previousPackageJSONCache = setPackageJSONCache(_packageJSONCache(cacheObj, cacheKey!));
   let config: PackageConfig;
   try {
-    config = getPackageScopeConfig(fileURL);
+    config = findPackageScopeConfig(dir, url);
   } finally {
     setPackageJSONCache(previousPackageJSONCache);
   }
@@ -382,8 +383,7 @@ export function getPackageScope(
     cacheObj.set(cacheKey!, scope);
   }
 
-  // `exports` and `imports` are shared with the resolver's cached configs
-  return scope ? structuredClone(scope) : undefined;
+  return scope || undefined;
 }
 
 // --- Internal ---
@@ -579,6 +579,10 @@ function _isURL(input: unknown): input is URL {
  * keeping a trailing separator), so the path that is checked is the one that is returned.
  */
 function _normalizeAbsolutePath(input: string): string {
+  // Fast path: already normalized POSIX paths (no empty, `.` or `..` segments, no trailing slash)
+  if (!isWindows && !/\/\.{0,2}(?:\/|$)/.test(input)) {
+    return input;
+  }
   // `pathToFileURL` also drops the `\\?\` prefix of Windows long paths
   if (isWindows && input.startsWith("\\\\?\\")) {
     return fileURLToPath(pathToFileURL(input));
@@ -591,41 +595,61 @@ function _normalizeAbsolutePath(input: string): string {
   return path;
 }
 
+// One frozen scope per parsed package.json (cleared along with the package.json cache)
+const packageScopes = /* #__PURE__ */ new WeakMap<PackageConfig, PackageScope>();
+
 function _toPackageScope(config: PackageConfig): PackageScope {
+  let scope = packageScopes.get(config);
+  if (scope) {
+    return scope;
+  }
   // Same path format as `resolveModulePath`
   const normalize = isWindows ? _normalizeWinPath : (path: string) => path;
-  const scope: PackageScope = {
+  const fields: { -readonly [K in keyof PackageScope]: PackageScope[K] } = {
     dir: normalize(dirname(config.pjsonPath)),
     packageJSONPath: normalize(config.pjsonPath),
   };
   for (const key of ["name", "main", "exports", "imports"] as const) {
     if (config[key] !== undefined) {
-      scope[key] = config[key] as any;
+      fields[key] = config[key] as any;
     }
   }
   if (config.type !== "none") {
-    scope.type = config.type;
+    fields.type = config.type;
   }
+  // `exports` and `imports` are shared with the resolver, which only reads them
+  scope = _deepFreeze(fields);
+  packageScopes.set(config, scope);
   return scope;
 }
 
-function _parseScopeInput(input: string | URL): URL {
-  let url: URL | undefined;
-  if (_isURL(input)) {
-    url = new URL(input.href);
-  } else if (typeof input === "string") {
-    if (input.startsWith("file:")) {
-      url = new URL(input);
-    } else if (isAbsolute(input)) {
-      url = pathToFileURL(_normalizeAbsolutePath(input));
+function _deepFreeze<T>(value: T): T {
+  if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const item of Object.values(value)) {
+      _deepFreeze(item);
     }
   }
-  if (url?.protocol !== "file:") {
+  return value;
+}
+
+// The absolute path of the directory to look up from (without a trailing separator)
+function _scopeDir(input: string | URL): string {
+  let path: string | undefined;
+  if (_isURL(input) || (typeof input === "string" && input.startsWith("file:"))) {
+    const url = typeof input === "string" ? new URL(input) : input;
+    if (url.protocol === "file:") {
+      path = fileURLToPath(url);
+    }
+  } else if (typeof input === "string" && isAbsolute(input)) {
+    path = _normalizeAbsolutePath(input);
+  }
+  if (path === undefined) {
     throw new TypeError(`Expected a \`file://\` URL or an absolute path, got: ${String(input)}`);
   }
-  url.search = "";
-  url.hash = "";
-  return url;
+  // Directories have a trailing separator (kept for the root)
+  const dir = dirname(path);
+  return path.endsWith(sep) && dir !== path ? path.slice(0, -1) : dir;
 }
 
 function _parseInput(

@@ -102,19 +102,25 @@ describe("getPackageScope", () => {
     expect(resolveModuleURL("#target", { from: pkg.from, cache })).toMatch(/a\.mjs$/);
   });
 
-  it("returns a copy", () => {
+  it("returns a frozen scope shared between calls", () => {
     using pkg = setup();
     pkg.setTarget("a");
     const cache = new Map<string, unknown>();
-    const scope = getPackageScope(pkg.file, { cache });
-    (scope!.imports as Record<string, string>)["#target"] = "./src/b.mjs";
-    scope!.name = "b";
+    const scope = getPackageScope(pkg.file, { cache })!;
+    expect(Object.isFrozen(scope)).toBe(true);
+    expect(Object.isFrozen(scope.imports)).toBe(true);
+    expect(() => {
+      (scope.imports as Record<string, string>)["#target"] = "./src/b.mjs";
+    }).toThrow(TypeError);
+    expect(() => {
+      (scope as { name?: string }).name = "b";
+    }).toThrow(TypeError);
 
     expect(resolveModuleURL("#target", { from: pkg.from, cache })).toMatch(/a\.mjs$/);
-    expect(getPackageScope(pkg.file, { cache })).toMatchObject({
-      name: "a",
-      imports: { "#target": "./src/a.mjs" },
-    });
+    expect(getPackageScope(pkg.file, { cache })).toBe(scope);
+    // Other directories of the same package
+    expect(getPackageScope(pkg.from, { cache })).toBe(scope);
+    expect(getPackageScope(pkg.from, { cache: false })).not.toBe(scope);
   });
 });
 
@@ -129,6 +135,22 @@ describe("getPackageScope cache", () => {
     expect(getPackageScope(pkg.file, { cache })?.name).toBe("a");
     // Another file of the same package
     expect(getPackageScope(join(pkg.dir, "src", "b.mjs"), { cache })?.name).toBe("a");
+  });
+
+  it("is keyed by directory", () => {
+    using pkg = setup();
+    const cache = new Map<string, unknown>();
+    pkg.setTarget("a");
+    const scope = getPackageScope(pkg.file, { cache });
+    for (const input of [
+      join(pkg.dir, "src", "b.mjs"),
+      `${pkg.dir}/src/../src/b.mjs`,
+      `${pkg.dir}/src/`,
+      new URL("./", pkg.file),
+    ]) {
+      expect(getPackageScope(input, { cache })).toBe(scope);
+    }
+    expect(cache).toHaveLength(1);
   });
 
   it("shares reads with module resolution", () => {

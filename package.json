@@ -15,6 +15,7 @@
   },
   "scripts": {
     "build": "obuild",
+    "bench": "pnpm build && node bench/package-scope.mjs",
     "dev": "vitest dev",
     "lint": "oxlint . && oxfmt --check .",
     "fmt": "automd && oxlint && oxfmt .",
