@@ -53,7 +53,8 @@ export function read(
   try {
     const namespacedPath = path.toNamespacedPath(jsonPath);
     // Avoid the cost of a thrown ENOENT for the common missing-file case.
-    if (fs.statSync(namespacedPath, { throwIfNoEntry: false })?.isFile()) {
+    const stat = fs.statSync(namespacedPath, { throwIfNoEntry: false });
+    if (stat && !stat.isDirectory()) {
       string = fs.readFileSync(namespacedPath, "utf8");
     }
   } catch (error) {
